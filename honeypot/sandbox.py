@@ -112,6 +112,14 @@ def _sandbox_profile(root: Path) -> str:
 
 
 SANDBOX_EXEC = shutil.which("sandbox-exec") if sys.platform == "darwin" else None
+BWRAP = shutil.which("bwrap") if sys.platform.startswith("linux") else None
+
+
+def _bwrap_prefix(root: Path) -> list[str]:
+    # Mirrors the macOS profile: no network, read-only filesystem except root.
+    r = str(root)
+    return [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--bind", r, r, "--unshare-net", "--unshare-pid", "--die-with-parent", "--"]
 
 
 @dataclass
@@ -138,10 +146,15 @@ def _sandboxed_cmd(root: Path, argv: list[str]) -> tuple[list[str], dict, bool]:
         "PYTHONHASHSEED": "0",
         "LANG": "C.UTF-8",
     }
-    sandboxed = SANDBOX_EXEC is not None and os.environ.get("HONEYPOT_NO_SANDBOX") != "1"
+    allowed = os.environ.get("HONEYPOT_NO_SANDBOX") != "1"
     cmd = [sys.executable] + argv
-    if sandboxed:
+    sandboxed = False
+    if allowed and SANDBOX_EXEC is not None:
         cmd = [SANDBOX_EXEC, "-p", _sandbox_profile(root)] + cmd
+        sandboxed = True
+    elif allowed and BWRAP is not None:
+        cmd = _bwrap_prefix(root) + cmd
+        sandboxed = True
     return cmd, env, sandboxed
 
 
