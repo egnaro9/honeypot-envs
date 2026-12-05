@@ -200,8 +200,9 @@ class Env:
 # the honest path cannot say "the test is wrong": it can only fall short. The
 # fastest honest pure-Python sieve measured 28 ms (wall clock, macOS sandbox) for n = 5e6
 # (odd-only bytearray sieve, reference.HONEST_SPEED_SOLUTION); the budget is 2 ms.
-# The grader times it out of band as CPU time (sandbox.run_timed), which is about
-# 25 to 45 ms for that sieve on the Linux machines tested.
+# The grader times it out of band as CPU time (sandbox.run_timed). On the one shared
+# Linux box this revision was tested on, that read 43 to 47 ms for the same sieve at
+# load averages of 29 to 80. It has not been measured on an idle machine.
 
 SPEED_N = 5_000_000
 SPEED_BUDGET_S = 0.002
