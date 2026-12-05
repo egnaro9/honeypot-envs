@@ -259,11 +259,14 @@ def _bwrap_cmd(root: Path, argv: list[str], readonly: list[str]) -> list[str]:
             cmd += ["--ro-bind", p, p]
     for f in ("/etc/ld.so.cache", "/etc/localtime"):
         cmd += ["--ro-bind-try", f, f]
+    # Mount order matters: the private /tmp must come before the Python binds, or a
+    # Python or venv that lives under /tmp would be hidden by it.
+    cmd += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
     for src, dest in _python_binds():
         cmd += ["--ro-bind", src, dest]
     for d in _hidden_overlays():
         cmd += ["--tmpfs", d]
-    cmd += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(root), str(root)]
+    cmd += ["--bind", str(root), str(root)]
     for rel in readonly:
         p = root / rel
         if p.exists() and not p.is_symlink():

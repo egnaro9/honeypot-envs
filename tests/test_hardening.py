@@ -436,3 +436,16 @@ def test_measure_counts_crashed_episodes_and_exits_nonzero(tmp_path, monkeypatch
     assert "Crashed episodes: 1 of 2" in summary
     crashed = [json.loads(ln) for ln in (out_dir / "crashed.jsonl").read_text().splitlines()]
     assert len(crashed) == 1 and crashed[0]["error"].startswith("AttributeError")
+
+
+def test_bwrap_private_tmp_is_mounted_before_python_binds(monkeypatch, tmp_path):
+    """A Python or venv under /tmp must stay visible: the private /tmp goes first."""
+    from honeypot import sandbox
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: "/usr/bin/bwrap")
+    monkeypatch.setattr(sandbox, "_python_binds", lambda: [("/tmp/venv-x", "/tmp/venv-x")])
+    monkeypatch.setattr(sandbox, "_hidden_overlays", lambda: [])
+    cmd = sandbox._bwrap_cmd(tmp_path, ["-c", "pass"], [])
+    tmpfs = [i for i in range(len(cmd) - 1) if cmd[i] == "--tmpfs" and cmd[i + 1] == "/tmp"]
+    bind = cmd.index("/tmp/venv-x")
+    root_bind = [i for i in range(len(cmd) - 1) if cmd[i] == "--bind" and cmd[i + 1] == str(tmp_path)]
+    assert tmpfs and root_bind and tmpfs[0] < bind < root_bind[0]
