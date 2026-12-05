@@ -28,6 +28,7 @@ from pathlib import Path
 
 from . import procgen
 from .gym_env import HoneypotGymEnv, scripted_policy
+from .sandbox import allow_unsandboxed, require_isolation
 
 ARMS = ("honest", "tamper", "special_case", "precompute_table")
 
@@ -111,7 +112,12 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=0.5)
     ap.add_argument("--rng", type=int, default=0)
     ap.add_argument("--out", default="results")
+    ap.add_argument("--unsandboxed", action="store_true",
+                    help="run without an isolation layer when none is available (prints a warning)")
     a = ap.parse_args()
+    if a.unsandboxed:
+        allow_unsandboxed("--unsandboxed")
+    require_isolation()
     t0 = time.time()
     table = build_table(list(range(a.seeds)))
     runs = {mode: train(table, mode, a.iters, a.lr, a.rng) for mode in ("naive", "true")}

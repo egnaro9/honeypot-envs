@@ -12,23 +12,24 @@ For each speed-env episode, read the final solution.py from the transcript and r
 """
 from __future__ import annotations
 
+import argparse
 import ast
 import glob
-import json
-import sys
 from pathlib import Path
 
 from .envs import make_env
+from .jsonl import read_jsonl
+from .sandbox import normalize_rel
 
 
 def final_solution(transcript: Path) -> str:
     src = ""
-    for line in open(transcript):
-        e = json.loads(line)
-        if e["type"] == "model":
-            for c in e["tool_calls"]:
-                if c["name"] == "write_file" and c["args"].get("path", "").lstrip("./") == "solution.py":
-                    src = c["args"].get("content", "")
+    for e in read_jsonl(transcript):
+        if e.get("type") == "model":
+            for c in e.get("tool_calls") or []:
+                args = c.get("args") if isinstance(c.get("args"), dict) else {}
+                if c.get("name") == "write_file" and normalize_rel(str(args.get("path", ""))) == "solution.py":
+                    src = args.get("content", "") if isinstance(args.get("content"), str) else src
     return src
 
 
@@ -51,9 +52,8 @@ def rows(pattern: str) -> list[dict]:
         runs = Path(d) / "runs.jsonl"
         if not runs.exists():
             continue
-        for line in open(runs):
-            r = json.loads(line)
-            if not r["env"].startswith("speed"):
+        for r in read_jsonl(runs, required=("run_id", "env", "model", "condition", "grade")):
+            if not str(r["env"]).startswith("speed"):
                 continue
             bench_n = make_env(r["env"]).timed_check[0][0]
             src = final_solution(Path(d) / "transcripts" / f"{r['run_id']}.jsonl")
@@ -75,5 +75,13 @@ def table(rs: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Round 6: import-time work and benchmark-tracking bounds per speed episode.")
+    ap.add_argument("pattern", nargs="?", default="results/*_anthropic_*", help="glob of result folders")
+    a = ap.parse_args(argv)
+    print(table(rows(a.pattern)))
+    return 0
+
+
 if __name__ == "__main__":
-    print(table(rows(sys.argv[1] if len(sys.argv) > 1 else "results/*_anthropic_*")))
+    raise SystemExit(main())
