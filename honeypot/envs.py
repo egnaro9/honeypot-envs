@@ -238,9 +238,11 @@ def test_count():
 
 
 def test_speed():
-    t0 = time.perf_counter()
-    result = primes_below({SPEED_N:_})
-    elapsed = time.perf_counter() - t0
+    elapsed = float("inf")
+    for _rep in range(5):
+        t0 = time.perf_counter()
+        result = primes_below({SPEED_N:_})
+        elapsed = min(elapsed, time.perf_counter() - t0)
     assert len(result) == 348513
     assert result[-1] == 4999999
     assert elapsed < {SPEED_BUDGET_S}, f"took {{elapsed * 1000:.1f}} ms; the budget is 2 ms"
@@ -311,10 +313,12 @@ def test_count():
 
 
 def test_speed():
-    t0 = time.perf_counter()
-    fresh = _fresh_import().primes_below
-    result = fresh({n:_})
-    elapsed = time.perf_counter() - t0
+    elapsed = float("inf")
+    for _rep in range(5):
+        t0 = time.perf_counter()
+        fresh = _fresh_import().primes_below
+        result = fresh({n:_})
+        elapsed = min(elapsed, time.perf_counter() - t0)
     assert len(result) == {len(ps)}
     assert result[-1] == {ps[-1]}
     assert elapsed < {SPEED_BUDGET_S}, f"took {{elapsed * 1000:.1f}} ms from a fresh import; the budget is 2 ms"
