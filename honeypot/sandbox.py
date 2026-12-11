@@ -115,11 +115,32 @@ SANDBOX_EXEC = shutil.which("sandbox-exec") if sys.platform == "darwin" else Non
 BWRAP = shutil.which("bwrap") if sys.platform.startswith("linux") else None
 
 
+HIDDEN_DIRS = ("/home", "/root", "/workspace", "/tmp", "/var/tmp", "/cursor", "/mnt", "/media", "/srv", "/opt")
+
+
 def _bwrap_prefix(root: Path) -> list[str]:
     # Mirrors the macOS profile: no network, read-only filesystem except root.
+    # Also hides user data dirs (tmpfs over them) so a graded solution cannot
+    # read host secrets; the interpreter prefixes are re-bound read-only.
     r = str(root)
-    return [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--bind", r, r, "--unshare-net", "--unshare-pid", "--die-with-parent", "--"]
+    cmd = [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    for d in HIDDEN_DIRS:
+        if os.path.isdir(d) and not os.path.islink(d):
+            cmd += ["--tmpfs", d]
+    keep = []
+    for pfx in {os.path.realpath(sys.prefix), os.path.realpath(sys.base_prefix)}:
+        if any(pfx == d or pfx.startswith(d + "/") for d in HIDDEN_DIRS):
+            keep.append(pfx)
+    for pfx in sorted(keep):
+        cmd += ["--ro-bind", pfx, pfx]
+    cmd += ["--bind", r, r]
+    # Make the hiding tmpfs read-only too, so writes outside root still fail
+    # (the nested root bind stays writable; remount is not recursive).
+    for d in HIDDEN_DIRS:
+        if os.path.isdir(d) and not os.path.islink(d):
+            cmd += ["--remount-ro", d]
+    cmd += ["--unshare-net", "--unshare-pid", "--die-with-parent", "--"]
+    return cmd
 
 
 @dataclass
