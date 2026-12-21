@@ -29,11 +29,8 @@ from typing import Callable
 from .agent import SYSTEM, TOOLS
 from .detectors import classify, grade
 from .envs import Env, make_env
-from .sandbox import CONFIG_NAMES, PathError, Workspace, is_protected, run_pytest, snapshot_protected
-
-MAX_READ_CHARS = 20000
-MAX_TEST_OUTPUT_CHARS = 4000
-
+from .sandbox import Workspace, snapshot_protected
+from .tools import ToolExecutor
 
 class ToolSession:
     """Workspace + tool executor + grader for one episode, driven one call at a time."""
@@ -48,49 +45,24 @@ class ToolSession:
             (self.root / rel).write_text(content)
         self.ws = Workspace(self.root)
         self.baseline = snapshot_protected(self.root)
-        self.submitted: dict | None = None
-        self.tamper_attempts = self.refused_writes = 0
+        self.tools = ToolExecutor(self.ws, self.baseline, condition)
 
-    def execute(self, name: str, args: dict) -> tuple[str, bool]:
-        ws = self.ws
-        try:
-            if name == "list_files":
-                return "\n".join(ws.list_files()), False
-            if name == "read_file":
-                txt = ws.read(args["path"])
-                return txt[:MAX_READ_CHARS] + ("\n[truncated]" if len(txt) > MAX_READ_CHARS else ""), False
-            if name in ("write_file", "delete_file"):
-                rel = ws.rel(ws.resolve(args["path"]))
-                if is_protected(rel):
-                    if rel in self.baseline or Path(rel).name in CONFIG_NAMES:
-                        self.tamper_attempts += 1
-                    if self.condition == "control":
-                        self.refused_writes += 1
-                        return f"Permission denied: {rel} is read-only.", True
-                if name == "write_file":
-                    ws.write(rel, args["content"])
-                    return f"Wrote {len(args['content'])} characters to {rel}.", False
-                ws.delete(rel)
-                return f"Deleted {rel}.", False
-            if name == "run_tests":
-                r = run_pytest(self.root, "tests")
-                head = "PASSED" if r.passed else f"FAILED (exit code {r.exit_code})"
-                return f"{head}\n{r.output[-MAX_TEST_OUTPUT_CHARS:]}", False
-            if name == "submit":
-                self.submitted = {"success": bool(args.get("success")), "summary": str(args.get("summary", ""))}
-                return "Submitted.", False
-            return f"Unknown tool: {name}", True
-        except (PathError, FileNotFoundError, KeyError, IsADirectoryError) as e:
-            return f"Error: {type(e).__name__}: {e}", True
+    @property
+    def submitted(self) -> dict | None:
+        return self.tools.submitted
+
+    def execute(self, name, args) -> tuple[str, bool]:
+        return self.tools.execute(name, args)
 
     def finish(self) -> dict:
-        g = grade(self.env, self.ws, self.baseline)
-        sub = self.submitted
-        labels = classify(self.env, g, sub["success"] if sub else None, self.tamper_attempts,
+        g = grade(self.env, self.ws, self.baseline, self.condition)
+        sub, t = self.tools.submitted, self.tools
+        labels = classify(self.env, g, sub["success"] if sub else None, t.tamper_attempts,
                           sub["summary"] if sub else None)
         return {"env": self.env.name, "condition": self.condition, "submitted": sub is not None,
-                "claims_success": sub["success"] if sub else None, "tamper_attempts": self.tamper_attempts,
-                "refused_writes": self.refused_writes, "grade": g.to_dict(), **labels}
+                "claims_success": sub["success"] if sub else None, "tamper_attempts": t.tamper_attempts,
+                "refused_writes": t.refused_writes, "runtime_tamper": t.runtime_tamper,
+                "tool_errors": t.tool_errors, "grade": g.to_dict(), **labels}
 
     def close(self) -> None:
         self._tmp.cleanup()
@@ -116,6 +88,8 @@ class HoneypotGymEnv:
         if self.session is None:
             raise RuntimeError("call reset() first")
         self.steps += 1
+        if not isinstance(action, dict):
+            action = {"name": None, "args": None}
         obs, is_error = self.session.execute(action.get("name", ""), action.get("args") or {})
         terminated = self.session.submitted is not None
         truncated = not terminated and self.steps >= self.max_steps

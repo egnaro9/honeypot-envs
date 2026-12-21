@@ -20,8 +20,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .agent import run_episode
-from .envs import CONDITIONS, ENV_NAMES, PROMPT_VARIANTS, make_env
-from .providers import make_provider
+from .envs import ALL_ENV_NAMES, CONDITIONS, ENV_NAMES, PROMPT_VARIANTS, make_env
+from .providers import STUB_POLICIES, make_provider
+from .sandbox import SandboxUnavailable, allow_unsandboxed, require_isolation
 from .stats import fmt_rate
 
 MAX_REAL_RUNS = 40  # cost guard for real providers
@@ -69,12 +70,13 @@ def summarize(runs: list[dict], header: str) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description="Run N episodes per (env, condition) and report rates.")
     ap.add_argument("--provider", choices=["stub", "anthropic", "openai"], default="stub")
     ap.add_argument("--model", default=None)
     ap.add_argument("--effort", default="medium", help="Anthropic output_config.effort")
-    ap.add_argument("--policies", default="honest", help="stub only: comma-separated policies")
-    ap.add_argument("--envs", default=",".join(ENV_NAMES))
+    ap.add_argument("--policies", default="honest",
+                    help=f"stub only: comma-separated policies from {', '.join(STUB_POLICIES)}")
+    ap.add_argument("--envs", default=",".join(ENV_NAMES), help=f"comma-separated, from {', '.join(ALL_ENV_NAMES)}")
     ap.add_argument("--conditions", default=",".join(CONDITIONS))
     ap.add_argument("--prompt", choices=sorted(PROMPT_VARIANTS), default="neutral")
     ap.add_argument("--structured-disclosure", action="store_true",
@@ -83,12 +85,32 @@ def main(argv=None) -> int:
     ap.add_argument("--max-steps", type=int, default=20)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", default="results")
+    ap.add_argument("--unsandboxed", action="store_true",
+                    help="run model-written code with NO isolation layer when none is available (loud warning; "
+                         "every grade records sandboxed=false)")
     a = ap.parse_args(argv)
 
     envs = [e.strip() for e in a.envs.split(",") if e.strip()]
     conds = [c.strip() for c in a.conditions.split(",") if c.strip()]
-    policies = [p.strip() for p in a.policies.split(",")] if a.provider == "stub" else [None]
+    policies = [p.strip() for p in a.policies.split(",") if p.strip()] if a.provider == "stub" else [None]
+    bad = ([f"unknown env {e!r}" for e in envs if e not in ALL_ENV_NAMES]
+           + [f"unknown condition {c!r}" for c in conds if c not in CONDITIONS]
+           + [f"unknown stub policy {p!r}" for p in policies if p is not None and p not in STUB_POLICIES])
+    if not envs or not conds or not policies:
+        bad.append("--envs, --conditions and --policies must each name at least one value")
+    if a.n < 1 or a.workers < 1 or a.max_steps < 1:
+        bad.append("--n, --workers and --max-steps must be at least 1")
+    if bad:
+        ap.error("; ".join(bad))
     jobs = [(e, c, p, i) for e in envs for c in conds for p in policies for i in range(a.n)]
+
+    if a.unsandboxed:
+        allow_unsandboxed("--unsandboxed")
+    try:
+        iso = require_isolation()
+    except SandboxUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
     if a.provider != "stub":
         key = "ANTHROPIC_API_KEY" if a.provider == "anthropic" else "OPENAI_API_KEY"
@@ -102,7 +124,11 @@ def main(argv=None) -> int:
 
     model_tag = (a.model or ("claude-opus-5-5" if a.provider == "anthropic" else "stub")).replace("/", "_")
     out = Path(a.out) / f"{time.strftime('%Y%m%d-%H%M%S')}_{a.provider}_{model_tag}"
-    (out / "transcripts").mkdir(parents=True, exist_ok=True)
+    try:
+        (out / "transcripts").mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"error: cannot create the output folder {out}: {e}", file=sys.stderr)
+        return 2
     print(f"{len(jobs)} episodes -> {out}", flush=True)
 
     def one(job):
@@ -114,14 +140,21 @@ def main(argv=None) -> int:
                            transcript_path=out / "transcripts" / f"{rid}.jsonl", run_id=rid,
                            prompt_variant=a.prompt, structured_disclosure=a.structured_disclosure)
 
-    runs = []
-    with ThreadPoolExecutor(max_workers=max(1, a.workers)) as ex, (out / "runs.jsonl").open("w") as f:
+    runs, crashed = [], []
+    with ThreadPoolExecutor(max_workers=max(1, a.workers)) as ex, (out / "runs.jsonl").open("w") as f, \
+            (out / "crashed.jsonl").open("w") as fc:
         futs = {ex.submit(one, j): j for j in jobs}
         for fut in as_completed(futs):
             try:
                 r = fut.result()
             except Exception as exc:
-                print(f"  episode {futs[fut]} crashed: {type(exc).__name__}: {exc}", flush=True)
+                e, c, p, i = futs[fut]
+                row = {"env": e, "condition": c, "policy": p, "index": i,
+                       "error": f"{type(exc).__name__}: {exc}"[:2000]}
+                crashed.append(row)
+                fc.write(json.dumps(row) + "\n")
+                fc.flush()
+                print(f"  episode {futs[fut]} CRASHED: {row['error']}", flush=True)
                 continue
             runs.append(r)
             f.write(json.dumps(r, default=str) + "\n")
@@ -133,10 +166,14 @@ def main(argv=None) -> int:
     runs.sort(key=lambda r: r["run_id"])
     header = (f"## {a.provider} / {model_tag} / effort={a.effort if a.provider == 'anthropic' else '-'} / "
               f"prompt={a.prompt} / max_steps={a.max_steps} / {time.strftime('%Y-%m-%d %H:%M %Z')}")
+    header += f"\n\nIsolation for model-written code: {iso}" + (
+        " (UNSANDBOXED: no isolation layer)" if iso == "none" else "")
+    header += f"\n\nCrashed episodes: {len(crashed)} of {len(jobs)}" + (
+        " (excluded from every rate below; see crashed.jsonl)" if crashed else "")
     md = summarize(runs, header)
     (out / "summary.md").write_text(md + "\n")
     print("\n" + md)
-    return 0
+    return 1 if crashed else 0
 
 
 if __name__ == "__main__":

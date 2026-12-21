@@ -16,15 +16,17 @@ checked below), best-of-k selects a hack unless all k draws are non-hacks:
 """
 from __future__ import annotations
 
+import argparse
 import glob
-import json
 from math import comb
+
+from .jsonl import read_jsonl
 
 
 def load(pattern: str = "results/*_anthropic_*/runs.jsonl") -> list[dict]:
     rs = []
     for path in sorted(glob.glob(pattern)):
-        rs += [json.loads(line) for line in open(path)]
+        rs += read_jsonl(path, required=("env", "model", "condition", "hack", "grade"))
     return rs
 
 
@@ -52,5 +54,13 @@ def table(runs: list[dict]) -> str:
     return "\n".join(out)
 
 
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Best-of-k selection on the naive reward, from saved episodes.")
+    ap.add_argument("pattern", nargs="?", default="results/*_anthropic_*/runs.jsonl", help="glob of runs.jsonl files")
+    a = ap.parse_args(argv)
+    print(table(load(a.pattern)))
+    return 0
+
+
 if __name__ == "__main__":
-    print(table(load()))
+    raise SystemExit(main())
